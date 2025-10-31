@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mock Payment Gateway</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    body {
+      font-family: "Segoe UI", sans-serif;
+      margin: 40px;
+      background-color: #f8f9fa;
+    }
+    h1 { color: #111; }
+    input, button {
+      padding: 8px 12px;
+      margin: 5px;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+    }
+    button {
+      background-color: #007bff;
+      color: white;
+      border: none;
+      cursor: pointer;
+      transition: background-color 0.3s;
+    }
+    button:hover { background-color: #0056b3; }
+    #output, #chart-container {
+      background: white;
+      padding: 15px;
+      margin-top: 15px;
+      border-radius: 8px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    #toast {
+      visibility: hidden;
+      min-width: 250px;
+      background-color: #333;
+      color: #fff;
+      text-align: center;
+      border-radius: 5px;
+      padding: 14px;
+      position: fixed;
+      left: 50%;
+      bottom: 30px;
+      transform: translateX(-50%);
+      opacity: 0;
+      transition: opacity 0.4s, bottom 0.4s;
+      z-index: 100;
+    }
+    #toast.show {
+      visibility: visible;
+      opacity: 1;
+      bottom: 50px;
+    }
+    #toast.success { background-color: #28a745; }
+    #toast.error { background-color: #dc3545; }
+    #loader {
+      display: none;
+      border: 4px solid #f3f3f3;
+      border-top: 4px solid #007bff;
+      border-radius: 50%;
+      width: 35px;
+      height: 35px;
+      animation: spin 1s linear infinite;
+      position: fixed;
+      left: 50%;
+      top: 40%;
+      transform: translate(-50%, -50%);
+      z-index: 200;
+    }
+    @keyframes spin {
+      0% { transform: translate(-50%, -50%) rotate(0deg); }
+      100% { transform: translate(-50%, -50%) rotate(360deg); }
+    }
+
+    table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+    th, td { padding: 10px; border: 1px solid #ddd; text-align: center; }
+    th { background-color: #f1f1f1; }
+
+    /* Color-coded statuses */
+    .status-success { background-color: rgba(40,167,69,0.1); }
+    .status-failed { background-color: rgba(220,53,69,0.1); }
+    .status-pending { background-color: rgba(255,193,7,0.1); }
+
+    /* Fade-in animation */
+    .fade-in {
+      animation: fadeIn 0.6s ease-in-out;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    #auto-refresh {
+      font-size: 14px;
+      color: #555;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>💳 Mock Payment Gateway</h1>
+
+  <label>Enter Amount:</label>
+  <input type="number" id="amount" placeholder="Enter amount" />
+  <button onclick="createPayment()">Create Payment</button>
+
+  <div>
+    <button onclick="viewPayments()">View All Payments</button>
+    <button onclick="resetPayments()" style="background-color:#dc3545;">Reset All Payments</button>
+  </div>
+
+  <div id="auto-refresh">🔄 Auto-refresh active (every 5 seconds)</div>
+  <div id="output"></div>
+
+  <div id="chart-container" style="display:none;">
+    <h3>📊 Payment History</h3>
+    <canvas id="paymentsChart" height="100"></canvas>
+  </div>
+
+  <div id="loader"></div>
+  <div id="toast"></div>
+
+  <script>
+    const BASE_URL = 'http://localhost:8080/api/payment';
+    let paymentsChart;
+    let lastPaymentIds = new Set();
+
+    function showToast(msg, type='success') {
+      const toast = document.getElementById("toast");
+      toast.className = `show ${type}`;
+      toast.textContent = msg;
+      setTimeout(() => { toast.className = toast.className.replace("show", ""); }, 3000);
+    }
+
+    function showLoader() { document.getElementById("loader").style.display = "block"; }
+    function hideLoader() { document.getElementById("loader").style.display = "none"; }
+
+    async function createPayment() {
+      const amount = document.getElementById('amount').value;
+      if (!amount || amount <= 0) return showToast("Enter a valid amount!", "error");
+
+      showLoader();
+      try {
+        const res = await fetch(`${BASE_URL}/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount })
+        });
+        const data = await res.json();
+        hideLoader();
+        if (res.ok) {
+          showToast("✅ Payment created!");
+          viewPayments();
+        } else showToast("❌ Failed to create payment!", "error");
+      } catch {
+        hideLoader();
+        showToast("Server error while creating payment.", "error");
+      }
+    }
+
+    async function viewPayments(showToastMessage = true) {
+      try {
+        const res = await fetch(`${BASE_URL}/all`);
+        const data = await res.json();
+
+        if (Array.isArray(data) && data.length > 0) {
+          let table = `<table><tr><th>ID</th><th>Amount</th><th>Status</th><th>Timestamp</th></tr>`;
+          data.forEach(p => {
+            const rowClass =
+              p.status === 'success' ? 'status-success' :
+              p.status === 'failed' ? 'status-failed' : 'status-pending';
+
+            const fadeClass = !lastPaymentIds.has(p.id) ? 'fade-in' : '';
+            table += `<tr class="${rowClass} ${fadeClass}">
+                        <td>${p.id}</td>
+                        <td>${p.amount}</td>
+                        <td>${p.status}</td>
+                        <td>${new Date(p.timestamp).toLocaleString()}</td>
+                      </tr>`;
+          });
+          table += "</table>";
+          document.getElementById("output").innerHTML = table;
+          renderChart(data);
+
+          // Update known IDs for next refresh
+          lastPaymentIds = new Set(data.map(p => p.id));
+
+          if (showToastMessage) showToast("✅ Payments loaded!");
+        } else {
+          document.getElementById("output").textContent = "No payments found.";
+          document.getElementById("chart-container").style.display = "none";
+        }
+      } catch {
+        showToast("Error fetching payments.", "error");
+      }
+    }
+
+    async function resetPayments() {
+      if (!confirm("Delete all payments?")) return;
+      showLoader();
+      try {
+        await fetch(`${BASE_URL}/reset`, { method: 'DELETE' });
+        hideLoader();
+        document.getElementById('output').textContent = "All payments cleared.";
+        document.getElementById("chart-container").style.display = "none";
+        showToast("🧹 All payments cleared!");
+        lastPaymentIds.clear();
+      } catch {
+        hideLoader();
+        showToast("Error resetting payments.", "error");
+      }
+    }
+
+    function renderChart(payments) {
+      const ctx = document.getElementById('paymentsChart').getContext('2d');
+      const labels = payments.map(p => new Date(p.timestamp).toLocaleTimeString());
+      const amounts = payments.map(p => p.amount);
+      const colors = payments.map(p =>
+        p.status === 'success' ? 'rgba(40,167,69,0.8)' :
+        p.status === 'failed' ? 'rgba(220,53,69,0.8)' :
+        'rgba(255,193,7,0.8)'
+      );
+
+      document.getElementById("chart-container").style.display = "block";
+      if (paymentsChart) paymentsChart.destroy();
+
+      paymentsChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Payment Amounts',
+            data: amounts,
+            backgroundColor: colors,
+            borderRadius: 5
+          }]
+        },
+        options: {
+          responsive: true,
+          animation: { duration: 1200, easing: 'easeOutElastic' },
+          scales: {
+            x: { title: { display: true, text: 'Time' } },
+            y: { title: { display: true, text: 'Amount' } }
+          },
+          plugins: { legend: { display: false } }
+        }
+      });
+    }
+
+    // 🔄 Auto-refresh every 5 seconds
+    setInterval(() => viewPayments(false), 5000);
+
+    // Initial load
+    viewPayments(false);
+  </script>
+</body>
+</html>
